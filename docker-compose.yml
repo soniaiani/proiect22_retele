@@ -1,0 +1,72 @@
+version: "3.8"
+
+# Retea interna: serviciile 7001/7002 sunt accesibile DOAR prin tunel (nu sunt expuse la host).
+# Tunelul local expune 9001 si 9002 catre host pentru clienti.
+
+services:
+
+  # ── Tunel remote ─────────────────────────────────────────────────────────────
+  # Asculta pe portul 8000 (intern), dezambaleaza traficul si il trimite la servicii.
+  remote_tunnel:
+    image: python:3.11-slim
+    working_dir: /app
+    volumes:
+      - ./remote_tunnel:/app
+    command: python tunnel_remote.py
+    environment:
+      # Mapare port destinatie -> host:port in reteaua Docker
+      SERVICE_ROUTES: '{"7001": "service_time:7001", "7002": "service_chat:7002"}'
+    networks:
+      - tunnel_net
+    restart: unless-stopped
+    # Portul 8000 NU este expus la host; accesibil doar de local_tunnel in retea interna
+
+  # ── Serviciu time ─────────────────────────────────────────────────────────────
+  # Trimite ora curenta la fiecare secunda catre clientii conectati.
+  service_time:
+    image: python:3.11-slim
+    working_dir: /app
+    volumes:
+      - ./services:/app
+    command: python service_time.py
+    networks:
+      - tunnel_net
+    restart: unless-stopped
+    # Portul 7001 NU este expus la host (accesibil DOAR prin tunel)
+
+  # ── Serviciu chat ─────────────────────────────────────────────────────────────
+  # Broadcast mesaje intre toti clientii conectati.
+  service_chat:
+    image: python:3.11-slim
+    working_dir: /app
+    volumes:
+      - ./services:/app
+    command: python service_chat.py
+    networks:
+      - tunnel_net
+    restart: unless-stopped
+    # Portul 7002 NU este expus la host (accesibil DOAR prin tunel)
+
+  # ── Tunel local ──────────────────────────────────────────────────────────────
+  # Punct de intrare pentru clienti: expune 9001 si 9002 pe host.
+  local_tunnel:
+    build:
+      context: ./local_tunnel
+    working_dir: /app
+    environment:
+      REMOTE_TUNNEL_HOST: remote_tunnel
+      REMOTE_TUNNEL_PORT: "8000"
+    ports:
+      - "9001:9001"   # client_time.py se conecteaza aici
+      - "9002:9002"   # client_chat.py se conecteaza aici
+    depends_on:
+      - remote_tunnel
+      - service_time
+      - service_chat
+    networks:
+      - tunnel_net
+    restart: unless-stopped
+
+networks:
+  tunnel_net:
+    driver: bridge
